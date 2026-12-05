@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#050506" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta property="og:title" content="Spatial Scene · 3D 立体空间" />
+  <meta property="og:description" content="免安装网页互动体验 3D 高斯泼溅立体空间，支持单指环绕、陀螺仪视差与裸眼 3D" />
+  <title>Spatial Scene · 3D 立体空间</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="./style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./node_modules/three/build/three.module.min.js",
+        "three/addons/": "./node_modules/three/examples/jsm/",
+        "@sparkjsdev/spark": "./node_modules/@sparkjsdev/spark/dist/spark.module.min.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="ambient"></div>
+
+  <header id="title">
+    <div class="brand">Spatial Scene</div>
+    <div class="sub" id="sceneInfo">3D 立体空间 · 高斯泼溅</div>
+  </header>
+
+  <button id="btnHelp" title="操作说明" aria-label="操作说明">?</button>
+
+  <main id="stageWrap">
+    <div id="stage">
+      <div id="stageFill"></div>
+      <canvas id="canvas"></canvas>
+      <img id="preview" alt="" />
+      <div id="stereoDots"><i></i><i></i></div>
+      <div id="status" class="hidden"><div class="spinner"></div><span id="statusText">加载中…</span></div>
+    </div>
+  </main>
+
+  <nav id="ornament">
+    <div id="scenes" class="scenes"></div>
+    <div class="divider"></div>
+    <div class="controls-row">
+      <label class="btn upload-only" title="上传照片自动生成立体空间">
+        <input id="fileInput" type="file" accept="image/*,.heic,.ply" hidden />
+        <span>＋ 照片</span>
+      </label>
+      <label class="btn upload-only" title="上传绕主体一圈拍摄的视频，重建可 360° 环绕的 3D 空间（约 5–15 分钟）">
+        <input id="videoInput" type="file" accept="video/*" hidden />
+        <span>＋ 环绕视频</span>
+      </label>
+      <button class="btn single-only local-only" id="btnExpand" title="用本地 SDXL 补全照片四周，再重建更宽的 3D 场景">AI 扩图</button>
+      <button class="btn" id="btnShare" title="生成微信二维码海报或复制分享链接">分享</button>
+      <button class="btn desktop-only" id="btnFrame" title="窗口 / 沉浸全屏">窗口</button>
+      <button class="btn" id="btnStereo" title="裸眼 3D：平行视法 2× 视差，放松双眼即可融合立体画面">裸眼3D</button>
+      <button class="btn single-only" id="btnRange" title="移动 / 转头幅度：1× 不露出照片外区域，越大越自由">幅度 2×</button>
+      <button class="btn single-only local-only desktop-only" id="btnHead" title="用摄像头追踪头部，像透过窗户看">头部追踪</button>
+      <button class="btn hidden" id="btnGyro" title="轻微晃动手机感受立体视差">陀螺仪</button>
+      <button class="btn active" id="btnSway" title="空闲时自动环绕">环绕</button>
+      <button class="btn" id="btnReset" title="复位 (R / 双击)">复位</button>
+      <button class="btn hidden" id="btnXr" title="安卓 Chrome 真 AR 走动 / Vision Pro / Quest 沉浸观看">进入 AR</button>
+      <span id="headDot" class="hidden"></span>
+    </div>
+  </nav>
+
+  <div id="arBar" class="hidden">
+    <button class="btn" id="btnArSmaller">缩小</button>
+    <button class="btn" id="btnArLarger">放大</button>
+    <button class="btn active" id="btnArExit">退出 AR</button>
+  </div>
+
+  <div id="hint">移动鼠标 = 探头 · 拖拽 = 转头 · WASD / 滚轮 = 走动 · Q/E 升降 · 双击复位</div>
+  <div id="gestureGuide" class="hidden" aria-hidden="true">
+    <div class="g-item">
+      <svg class="g-svg" viewBox="0 0 80 54" fill="none">
+        <path d="M12 32 C 25 19, 55 19, 68 32" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="3 4" opacity="0.45"/>
+        <path d="M17 27 L11 32 L18 34" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>
+        <path d="M63 27 L69 32 L62 34" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>
+        <g class="g-drag-hand">
+          <circle cx="40" cy="23" r="9" fill="currentColor" opacity="0.18"/>
+          <circle cx="40" cy="23" r="4.5" fill="currentColor"/>
+          <path d="M40 23 L40 41 C40 44 43 45 46 45 L49 45 C52 45 54 43 54 40 L54 34 C54 32 52 31 50 31 L45 31" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>
+        </g>
+      </svg>
+      <div class="g-label" id="gLabelDrag">拖动旋转</div>
+    </div>
+    <div class="g-sep"></div>
+    <div class="g-item">
+      <svg class="g-svg" viewBox="0 0 80 54" fill="none">
+        <path d="M22 39 L58 15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="3 4" opacity="0.35"/>
+        <g class="g-pinch-a">
+          <circle cx="31" cy="33" r="8.5" fill="currentColor" opacity="0.18"/>
+          <circle cx="31" cy="33" r="4.3" fill="currentColor"/>
+        </g>
+        <g class="g-pinch-b">
+          <circle cx="49" cy="21" r="8.5" fill="currentColor" opacity="0.18"/>
+          <circle cx="49" cy="21" r="4.3" fill="currentColor"/>
+        </g>
+      </svg>
+      <div class="g-label" id="gLabelZoom">双指缩放</div>
+    </div>
+    <div class="g-sep"></div>
+    <div class="g-item">
+      <svg class="g-svg" viewBox="0 0 80 54" fill="none">
+        <!-- Subtle 4-way cross arrows -->
+        <path d="M40 9 L40 45 M22 27 L58 27" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="2.5 3.5" opacity="0.32"/>
+        <path d="M37 12 L40 8 L43 12 M37 42 L40 46 L43 42 M25 24 L21 27 L25 30 M55 24 L59 27 L55 30" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.45"/>
+        <!-- Two side-by-side touch dots moving together -->
+        <g class="g-pan-fingers">
+          <circle cx="34" cy="27" r="7.5" fill="currentColor" opacity="0.18"/>
+          <circle cx="34" cy="27" r="3.8" fill="currentColor"/>
+          <circle cx="46" cy="27" r="7.5" fill="currentColor" opacity="0.18"/>
+          <circle cx="46" cy="27" r="3.8" fill="currentColor"/>
+        </g>
+      </svg>
+      <div class="g-label" id="gLabelPan">双指平移</div>
+    </div>
+  </div>
+
+  <div id="gyroHint" class="hidden" aria-hidden="true">
+    <svg class="gyro-svg" viewBox="0 0 36 36" fill="none">
+      <g class="gyro-phone">
+        <rect x="10" y="5" width="16" height="26" rx="3.5" stroke="currentColor" stroke-width="2"/>
+        <line x1="16" y1="27.5" x2="20" y2="27.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+      </g>
+      <path d="M5 13 C3 16, 3 20, 5 23 M31 13 C33 16, 33 20, 31 23" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity="0.6"/>
+    </svg>
+    <span>轻晃手机感受立体视差</span>
+  </div>
+  <div id="dropOverlay" class="hidden"><div>松开以生成立体空间</div></div>
+
+  <div id="helpModal" class="hidden" role="dialog" aria-modal="true" aria-label="使用说明">
+    <div class="help-card">
+      <div class="poster-head">
+        <span>使用说明</span>
+        <button class="icon-close" id="btnHelpClose" aria-label="关闭">✕</button>
+      </div>
+      <div class="help-list">
+        <div class="help-item">
+          <div class="help-k" id="helpTouchLabel">触摸互动</div>
+          <div class="help-v" id="helpTouchDesc">单指拖动旋转 · 双指缩放 / 平移 · 双击复位</div>
+        </div>
+        <div class="help-item">
+          <div class="help-k">裸眼 3D</div>
+          <div class="help-v">放松双眼像看远处，让上方两个白点合二为一即可看到立体效果</div>
+        </div>
+        <div class="help-item">
+          <div class="help-k">陀螺仪</div>
+          <div class="help-v">开启后轻晃手机，画面会随手腕角度产生细腻立体视差</div>
+        </div>
+        <div class="help-item">
+          <div class="help-k">环绕 / 分享</div>
+          <div class="help-v">空闲自动平滑环绕；点「分享」可生成微信扫码海报</div>
+        </div>
+      </div>
+      <button class="btn active help-done" id="btnHelpOk">知道了</button>
+    </div>
+  </div>
+
+  <div id="shareModal" class="hidden" role="dialog" aria-modal="true" aria-label="分享 3D 场景">
+    <div class="poster-card">
+      <div class="poster-head">
+        <span>分享 3D 空间海报</span>
+        <button class="icon-close" id="btnShareClose" aria-label="关闭">✕</button>
+      </div>
+      <div class="poster-body">
+        <img id="posterImg" alt="分享海报" />
+        <div class="poster-tip">手机长按上方海报可保存相册，或直接转发微信好友 / 朋友圈</div>
+      </div>
+      <div class="poster-actions">
+        <button class="btn active" id="btnCopyLink">复制链接</button>
+        <button class="btn" id="btnSavePoster">保存海报</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
