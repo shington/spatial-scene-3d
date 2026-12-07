@@ -35,11 +35,32 @@ html, body {
   position: fixed;
   top: max(16px, env(safe-area-inset-top));
   left: max(20px, env(safe-area-inset-left));
-  right: max(62px, calc(env(safe-area-inset-right) + 56px));
+  right: max(122px, calc(env(safe-area-inset-right) + 116px));
   z-index: 5;
   pointer-events: none;
   text-shadow: 0 2px 14px rgba(0, 0, 0, 0.65);
 }
+
+#btnHd {
+  position: fixed;
+  top: max(16px, env(safe-area-inset-top));
+  right: max(58px, calc(env(safe-area-inset-right) + 46px));
+  z-index: 7;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--stroke);
+  background: var(--glass);
+  backdrop-filter: blur(28px) saturate(1.6);
+  -webkit-backdrop-filter: blur(28px) saturate(1.6);
+  color: var(--text);
+  font: 500 12px/1 -apple-system, "PingFang SC", system-ui, sans-serif;
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s, opacity 0.25s;
+}
+#btnHd:hover { background: var(--glass-strong); }
+#btnHd.active { background: rgba(255, 255, 255, 0.94); color: #111; border-color: transparent; }
+#btnHd:disabled { opacity: 0.55; cursor: default; }
 
 #btnHelp {
   position: fixed;
@@ -62,7 +83,9 @@ html, body {
 }
 #btnHelp:hover { background: var(--glass-strong); }
 body:not(.ready) #btnHelp,
-body.xr-active #btnHelp { opacity: 0; pointer-events: none; }
+body:not(.ready) #btnHd,
+body.xr-active #btnHelp,
+body.xr-active #btnHd { opacity: 0; pointer-events: none; }
 #title .brand { font-size: 17px; font-weight: 600; letter-spacing: 0.2px; }
 #title .sub {
   color: var(--muted);
@@ -266,7 +289,7 @@ body:not(.ready) #ornament {
 
 #hint {
   position: fixed;
-  right: 62px;
+  right: 124px;
   top: 22px;
   z-index: 5;
   color: var(--muted);
@@ -618,4 +641,77 @@ body.xr-active #arBar {
   .controls-row::-webkit-scrollbar { display: none; }
   .btn { padding: 7px 9px; font-size: 12px; }
   .scenes .thumb { width: 32px; height: 32px; }
+}
+
+/* Landscape phone: dock the menu into a slim vertical rail on the right edge to preserve vertical height. */
+@media (orientation: landscape) and (max-height: 560px) {
+  #hint { display: none; }
+  #title {
+    top: max(10px, env(safe-area-inset-top));
+    left: max(16px, env(safe-area-inset-left));
+    right: 110px;
+  }
+  #title .brand { font-size: 14px; }
+  #title .sub { font-size: 11px; }
+  #btnHelp {
+    top: auto;
+    right: auto;
+    left: max(16px, env(safe-area-inset-left));
+    bottom: max(12px, env(safe-area-inset-bottom));
+  }
+  #btnHd {
+    top: auto;
+    right: auto;
+    left: max(56px, calc(env(safe-area-inset-left) + 46px));
+    bottom: max(12px, env(safe-area-inset-bottom));
+  }
+  #ornament {
+    left: auto;
+    right: max(10px, env(safe-area-inset-right));
+    top: 50%;
+    bottom: auto;
+    transform: translateY(-50%);
+    flex-direction: column;
+    flex-wrap: nowrap;
+    width: auto;
+    max-width: none;
+    max-height: calc(100dvh - 20px);
+    overflow-y: auto;
+    scrollbar-width: none;
+    padding: 7px 6px;
+    gap: 6px;
+    border-radius: 20px;
+  }
+  #ornament::-webkit-scrollbar { display: none; }
+  #ornament .divider { display: none; }
+  #ornament .scenes {
+    flex-basis: auto;
+    flex-direction: row;
+    justify-content: center;
+    max-width: none;
+    padding: 2px;
+    gap: 5px;
+  }
+  #ornament .scenes .thumb { width: 28px; height: 28px; }
+  #ornament .controls-row {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    max-width: none;
+    overflow: visible;
+    gap: 3px;
+  }
+  #ornament .btn {
+    width: 100%;
+    text-align: center;
+    padding: 6px 11px;
+    font-size: 11.5px;
+  }
+  #gestureGuide,
+  #gyroHint {
+    left: calc(50% - 42px);
+    bottom: max(14px, env(safe-area-inset-bottom));
+  }
+  #status {
+    bottom: max(14px, env(safe-area-inset-bottom));
+  }
 }

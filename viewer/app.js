@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { FullScreenQuad } from "three/addons/postprocessing/Pass.js";
 import { SparkRenderer, SparkXr, SplatMesh } from "@sparkjsdev/spark";
 import { attachReveal } from "./reveal.js";
 import { buildSharePoster } from "./share.js";
@@ -58,8 +59,8 @@ try {
   const gl = canvas.getContext("webgl2", { antialias: false, alpha: true, powerPreference: "high-performance" });
   if (!gl) throw new Error("no-webgl2");
   renderer = new THREE.WebGLRenderer({ canvas, context: gl, antialias: false, alpha: true });
-  // Cap DPR on mobile so 3x Retina phones stay cool and smooth.
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, IS_MOBILE ? 1.25 : 1.5));
+  // Higher DPR keeps fine textures crisp on 3x Retina phones while staying cool for ~200k splats.
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, IS_MOBILE ? 1.85 : 2.0));
   renderer.setClearColor(0x000000, 0);
 } catch {
   webglOk = false;
@@ -71,10 +72,108 @@ const camera = new THREE.PerspectiveCamera(60, 1, 0.03, 3000);
 const rig = new THREE.Group();
 rig.add(camera);
 scene.add(rig);
-const spark = renderer ? new SparkRenderer({ renderer }) : null;
+// Tighter EWA blur & alpha cutoff reduce the milky veil from ultra-faint splat halos.
+const spark = renderer ? new SparkRenderer({ renderer, blurAmount: 0.12, minAlpha: 6 / 255 }) : null;
 if (spark) scene.add(spark);
 const world = new THREE.Group();
 scene.add(world);
+
+// Lightweight GPU clarity pass: anti-halo USM + mid-radius local clarity + dehaze contrast + vibrance.
+let postTarget = null;
+const postDrawSize = new THREE.Vector2();
+const clarityMat = renderer
+  ? new THREE.ShaderMaterial({
+      depthTest: false,
+      depthWrite: false,
+      transparent: true,
+      uniforms: {
+        tDiffuse: { value: null },
+        uTexel: { value: new THREE.Vector2(1 / 512, 1 / 512) },
+        uSharpen: { value: 0.72 },
+        uClarity: { value: 0.16 },
+        uContrast: { value: 1.09 },
+        uVibrance: { value: 0.24 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+      `,
+      fragmentShader: `
+        precision highp float;
+        uniform sampler2D tDiffuse;
+        uniform vec2 uTexel;
+        uniform float uSharpen;
+        uniform float uClarity;
+        uniform float uContrast;
+        uniform float uVibrance;
+        varying vec2 vUv;
+        // Spark outputs linear RGB when rendering to a WebGLRenderTarget; convert to
+        // perceptual sRGB before sharpening & grading so exposure stays 100% faithful.
+        vec3 linToSrgb(vec3 x) {
+          vec3 lo = x * 12.92;
+          vec3 hi = 1.055 * pow(max(x, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+          return mix(lo, hi, step(vec3(0.0031308), x));
+        }
+        vec3 sampleSrgb(vec2 uv) {
+          return linToSrgb(max(texture2D(tDiffuse, uv).rgb, vec3(0.0)));
+        }
+        void main() {
+          vec4 raw = texture2D(tDiffuse, vUv);
+          vec3 c = linToSrgb(max(raw.rgb, vec3(0.0)));
+          // 1px radius crisp unsharp mask
+          vec3 n1 = sampleSrgb(vUv + vec2(0.0, uTexel.y));
+          vec3 b1 = sampleSrgb(vUv - vec2(0.0, uTexel.y));
+          vec3 e1 = sampleSrgb(vUv + vec2(uTexel.x, 0.0));
+          vec3 w1 = sampleSrgb(vUv - vec2(uTexel.x, 0.0));
+          vec3 avg1 = 0.25 * (n1 + b1 + e1 + w1);
+          vec3 fine = clamp((c - avg1) * uSharpen, -0.16, 0.16);
+          // 2.5px diagonal local clarity (Lightroom-style dehaze micro-contrast)
+          vec2 d2 = uTexel * 2.5;
+          vec3 avg2 = 0.25 * (
+            sampleSrgb(vUv + vec2( d2.x,  d2.y)) +
+            sampleSrgb(vUv + vec2(-d2.x,  d2.y)) +
+            sampleSrgb(vUv + vec2( d2.x, -d2.y)) +
+            sampleSrgb(vUv + vec2(-d2.x, -d2.y))
+          );
+          vec3 local = clamp((c - avg2) * uClarity, -0.10, 0.10);
+          c = clamp(c + fine + local, 0.0, 1.0);
+          // Crisp dehaze contrast
+          c = clamp((c - 0.5) * uContrast + 0.5, 0.0, 1.0);
+          // Rich natural vibrance: lifts muted tones more than already-saturated colors.
+          float mx = max(c.r, max(c.g, c.b));
+          float mn = min(c.r, min(c.g, c.b));
+          float sat = mx - mn;
+          float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+          c = clamp(mix(vec3(lum), c, 1.0 + uVibrance * (1.0 - sat)), 0.0, 1.0);
+          gl_FragColor = vec4(c, raw.a);
+        }
+      `,
+    })
+  : null;
+const clarityQuad = clarityMat ? new FullScreenQuad(clarityMat) : null;
+
+function syncPostTarget() {
+  if (!renderer || !clarityMat) return;
+  renderer.getDrawingBufferSize(postDrawSize);
+  const bw = Math.max(1, Math.round(postDrawSize.x));
+  const bh = Math.max(1, Math.round(postDrawSize.y));
+  if (!postTarget || postTarget.width !== bw || postTarget.height !== bh) {
+    postTarget?.dispose();
+    postTarget = new THREE.WebGLRenderTarget(bw, bh, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      type: THREE.HalfFloatType,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+    clarityMat.uniforms.tDiffuse.value = postTarget.texture;
+  }
+  clarityMat.uniforms.uTexel.value.set(1 / bw, 1 / bh);
+}
 
 const S = {
   meta: null,
@@ -144,6 +243,8 @@ const S = {
   reveal: null,
   revealPlaying: false,
   revealed: false,
+  hd: false,
+  hdBusy: false,
 };
 
 document.body.classList.toggle("mobile", IS_SMALL);
@@ -169,6 +270,10 @@ function configure(meta) {
     S.orbit = null;
     camera.up.copy(Y_AXIS);
     camera.quaternion.identity();
+  }
+  if (spark) {
+    spark.focalDistance = 0;
+    spark.apertureAngle = 0;
   }
   const f = meta.focalPx;
   // Outpainted scenes still frame the original photo; the painted border is headroom.
@@ -432,14 +537,18 @@ function applyRange() {
 function layout() {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
-  // Keep the stage clear of the title and of the toolbar, which wraps on narrow windows.
+  // Keep the stage clear of the title and of the toolbar (bottom bar, or right rail on landscape phones).
   const fullBleed = S.immersive && !S.stereo;
-  const top = fullBleed ? 0 : STAGE_TOP;
-  const ornTop = $("#ornament").getBoundingClientRect().top;
-  const bottom = fullBleed ? 0 : Math.max(8, vh - ornTop + STAGE_TOOLBAR_GAP);
+  const rightRail = vw > vh && vh <= 560;
+  const ornRect = $("#ornament").getBoundingClientRect();
+  const top = fullBleed ? 0 : rightRail ? 48 : STAGE_TOP;
+  const bottom = fullBleed ? 0 : rightRail ? 12 : Math.max(8, vh - ornRect.top + STAGE_TOOLBAR_GAP);
+  const right = fullBleed || !rightRail ? 0 : Math.max(0, vw - ornRect.left + 12);
   stageWrap.style.top = `${top}px`;
   stageWrap.style.bottom = `${bottom}px`;
-  const availW = vw * (S.stereo ? 0.96 : 0.94);
+  stageWrap.style.left = "0px";
+  stageWrap.style.right = `${right}px`;
+  const availW = Math.max(120, (vw - right) * (S.stereo ? 0.96 : 0.94));
   const availH = Math.max(120, vh - top - bottom);
   let w;
   let h;
@@ -470,6 +579,7 @@ function layout() {
   stage.style.width = `${w}px`;
   stage.style.height = `${h}px`;
   renderer?.setSize(w, h, false);
+  syncPostTarget();
   S.aspect = S.stereo ? S.panelW / h : w / h;
   if (S.orbit) {
     camera.aspect = S.aspect;
@@ -539,26 +649,52 @@ function placeEye(side) {
 }
 
 function renderStereo() {
+  const rt = renderer.getRenderTarget();
+  const s = rt ? renderer.getPixelRatio() : 1;
   renderer.getSize(viewSize);
-  const pw = S.panelW;
-  renderer.setScissorTest(false);
-  renderer.clear();
-  renderer.setScissorTest(true);
+  const pw = Math.round(S.panelW * s);
+  const gap = Math.round(S.panelGap * s);
+  const h = rt ? rt.height : viewSize.y;
+  const fullW = rt ? rt.width : viewSize.x;
+  const prevAutoClear = renderer.autoClear;
+  renderer.autoClear = false;
+  if (rt) {
+    rt.scissorTest = false;
+    rt.viewport.set(0, 0, fullW, h);
+    renderer.clear();
+    rt.scissorTest = true;
+  } else {
+    renderer.setScissorTest(false);
+    renderer.clear();
+    renderer.setScissorTest(true);
+  }
   for (const side of [-1, 1]) {
     // Cross-eyed viewing swaps the panels: the right eye looks at the left image.
     const panel = (S.stereoMode === "cross") === side < 0 ? 1 : 0;
-    const x = panel * (pw + S.panelGap);
-    renderer.setViewport(x, 0, pw, viewSize.y);
-    renderer.setScissor(x, 0, pw, viewSize.y);
+    const x = panel * (pw + gap);
+    if (rt) {
+      rt.viewport.set(x, 0, pw, h);
+      rt.scissor.set(x, 0, pw, h);
+    } else {
+      renderer.setViewport(x, 0, pw, h);
+      renderer.setScissor(x, 0, pw, h);
+    }
     placeEye(side);
+    renderer.clearDepth();
     renderer.render(scene, eyeCam);
     // Spark treats every render() as a new frame and kicks off a fresh splat update
     // for that camera; two interleaved updates per frame leave a ghost layer. Keep
     // both eyes on one frame number so it updates once.
     if (side < 0) renderer.info.render.frame--;
   }
-  renderer.setScissorTest(false);
-  renderer.setViewport(0, 0, viewSize.x, viewSize.y);
+  renderer.autoClear = prevAutoClear;
+  if (rt) {
+    rt.scissorTest = false;
+    rt.viewport.set(0, 0, fullW, h);
+  } else {
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, viewSize.x, viewSize.y);
+  }
 }
 
 function clampWalk(v) {
@@ -670,11 +806,24 @@ function placeOrbitHeadCam() {
   eyeCam.projectionMatrixInverse.copy(eyeCam.projectionMatrix).invert();
 }
 
+function renderWithClarity(cam) {
+  if (!postTarget || !clarityQuad || renderer.xr.isPresenting || S.reveal) {
+    renderer.setRenderTarget(null);
+    renderer.render(scene, cam);
+    return;
+  }
+  renderer.setRenderTarget(postTarget);
+  renderer.clear();
+  renderer.render(scene, cam);
+  renderer.setRenderTarget(null);
+  clarityQuad.render(renderer);
+}
+
 function renderFrame() {
   const useOrbitHead = S.orbit && S.source === "webcam" && !S.reveal && !S.stereo && !renderer.xr.isPresenting;
   if (useOrbitHead) {
     placeOrbitHeadCam();
-    renderer.render(scene, eyeCam);
+    renderWithClarity(eyeCam);
     return;
   }
   const useOrbitGyro = S.orbit && S.source === "gyro" && !S.reveal && !renderer.xr.isPresenting;
@@ -689,8 +838,19 @@ function renderFrame() {
     camera.position.copy(S.orbit.target).add(gyroOffset);
     camera.lookAt(S.orbit.target);
   }
-  if (S.stereo && !renderer.xr.isPresenting) renderStereo();
-  else renderer.render(scene, camera);
+  if (S.stereo && !renderer.xr.isPresenting) {
+    if (postTarget && clarityQuad && !S.reveal) {
+      renderer.setRenderTarget(postTarget);
+      renderStereo();
+      renderer.setRenderTarget(null);
+      clarityQuad.render(renderer);
+    } else {
+      renderer.setRenderTarget(null);
+      renderStereo();
+    }
+  } else {
+    renderWithClarity(camera);
+  }
   if (useOrbitGyro) {
     camera.position.copy(camSavedPos);
     camera.quaternion.copy(camSavedQuat);
@@ -760,18 +920,96 @@ async function fetchBytesWithProgress(url, onProgress) {
     bytes = new Uint8Array(await res.arrayBuffer());
   }
   bytesCache.set(url, bytes);
-  if (bytesCache.size > 3) bytesCache.delete(bytesCache.keys().next().value);
+  if (bytesCache.size > 4) bytesCache.delete(bytesCache.keys().next().value);
   return bytes;
 }
+
+function updateSceneInfo(meta) {
+  const titleLabel = meta.title || meta.name;
+  const splats = S.hd && meta.numSplatsHd ? meta.numSplatsHd : meta.numSplats;
+  const count = splats ? `${(splats / 1e4).toFixed(0)} 万个高斯` : "高斯";
+  const hdTag = S.hd ? " · 超清" : "";
+  if (meta.kind === "orbit") {
+    const arc = S.orbitArc ? `可环绕 ${meta.orbit.arcDegrees ?? "部分"}°` : "360° 环绕";
+    const extra = meta.totalSeconds ? ` · ${(meta.totalSeconds / 60).toFixed(1)} 分钟` : "";
+    sceneInfo.textContent = IS_SMALL
+      ? `${titleLabel} · ${arc}${hdTag}`
+      : `${titleLabel} · ${count} · ${meta.posedFrames} 帧 · ${arc}${hdTag}${extra}`;
+    return;
+  }
+  const depth = meta.depth?.p50 ? ` · 中位深度 ${meta.depth.p50.toFixed(1)} m` : "";
+  const infer = meta.inferenceSeconds ? ` · 推理 ${meta.inferenceSeconds}s` : "";
+  sceneInfo.textContent = IS_SMALL ? `${titleLabel} · 3D 照片${hdTag}` : `${titleLabel} · ${count}${depth}${infer}${hdTag}`;
+}
+
+async function swapQuality(useHd) {
+  const meta = S.meta;
+  if (!meta?.plyHd || S.hdBusy || !S.splat) return;
+  const token = S.loadToken;
+  const btn = $("#btnHd");
+  const url = useHd ? meta.plyHd : meta.ply;
+  S.hdBusy = true;
+  btn.disabled = true;
+  try {
+    const cached = await fetchBytesWithProgress(url, (loaded, total) => {
+      if (token !== S.loadToken) return;
+      const pct = Math.min(99, Math.round((loaded / total) * 100));
+      const mb = (total / 1e6).toFixed(1);
+      setStatus(`正在下载${useHd ? "超清版" : "标准版"} ${pct}%（${mb} MB）`);
+    });
+    if (token !== S.loadToken) return;
+    if (!bytesCache.has(url)) setStatus(`正在切换${useHd ? "超清版" : "标准版"}…`);
+    const next = new SplatMesh({ fileBytes: cached.slice(), fileName: url });
+    if (!S.orbit) next.quaternion.set(1, 0, 0, 0);
+    await next.initialized;
+    if (token !== S.loadToken) {
+      next.dispose();
+      return;
+    }
+    const prev = S.splat;
+    world.add(next);
+    if (prev) {
+      world.remove(prev);
+      prev.dispose();
+    }
+    S.splat = next;
+    S.hd = useHd;
+    btn.classList.toggle("active", S.hd);
+    btn.textContent = S.hd ? "高清开" : "高清关";
+    updateSceneInfo(meta);
+    setStatus(S.hd ? "已开启超清版 · 再点可切回对比" : "已切回标准轻量版");
+    setTimeout(() => setStatus(null), 2000);
+  } catch (err) {
+    if (token === S.loadToken) {
+      setStatus(`切换失败：${err.message ?? err}`);
+      setTimeout(() => setStatus(null), 2800);
+    }
+  } finally {
+    S.hdBusy = false;
+    btn.disabled = false;
+  }
+}
+
+$("#btnHd").addEventListener("click", () => {
+  dismissOnboardTip();
+  swapQuality(!S.hd);
+});
 
 async function loadScene(meta, fileBytes) {
   const token = ++S.loadToken;
   S.meta = meta;
+  S.hd = false;
+  S.hdBusy = false;
   S.revealed = false;
   S.reveal = null;
   S.revealPlaying = false;
   S.introStart = -1e9;
   stage.classList.remove("revealing");
+  const btnHd = $("#btnHd");
+  btnHd.classList.toggle("hidden", !meta.plyHd);
+  btnHd.classList.remove("active");
+  btnHd.disabled = false;
+  btnHd.textContent = "高清关";
   configure(meta);
   layout();
   resetView();
@@ -868,17 +1106,7 @@ async function loadScene(meta, fileBytes) {
   S.revealPlaying = true;
   S.revealed = true;
   setStatus(null);
-  if (meta.kind === "orbit") {
-    const arc = S.orbitArc ? `可环绕 ${meta.orbit.arcDegrees ?? "部分"}°` : "360° 环绕";
-    const extra = meta.totalSeconds ? ` · ${(meta.totalSeconds / 60).toFixed(1)} 分钟` : "";
-    sceneInfo.textContent = IS_SMALL
-      ? `${titleLabel} · ${arc}`
-      : `${titleLabel} · ${count} · ${meta.posedFrames} 帧 · ${arc}${extra}`;
-    return;
-  }
-  const depth = meta.depth?.p50 ? ` · 中位深度 ${meta.depth.p50.toFixed(1)} m` : "";
-  const infer = meta.inferenceSeconds ? ` · 推理 ${meta.inferenceSeconds}s` : "";
-  sceneInfo.textContent = IS_SMALL ? `${titleLabel} · 3D 照片` : `${titleLabel} · ${count}${depth}${infer}`;
+  updateSceneInfo(meta);
 }
 
 // Where the reveal wave starts, in the splat's object space: SHARP photos sweep out

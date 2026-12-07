@@ -144,6 +144,15 @@ def main() -> None:
             entry["title"] = titles[stem]
         entry["ply"] = f"./scenes/{stem}/scene.sog"
 
+        hd_sog = OUTPUT_DIR / f"{stem}_hd.sog"
+        if hd_sog.exists():
+            shutil.copy2(hd_sog, sdir / "scene_hd.sog")
+            hd_size = (sdir / "scene_hd.sog").stat().st_size
+            scenes_bytes += hd_size
+            hd_ver = hashlib.md5(hd_sog.read_bytes()).hexdigest()[:6]
+            entry["plyHd"] = f"./scenes/{stem}/scene_hd.sog?v={hd_ver}"
+            print(f"    + HD 可选版                  .sog {hd_size/1e6:4.1f} MB")
+
         jpg = OUTPUT_DIR / f"{stem}.jpg"
         if jpg.exists():
             shutil.copy2(jpg, sdir / "preview.jpg")

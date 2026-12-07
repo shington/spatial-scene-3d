@@ -54,13 +54,17 @@ export function attachReveal(splat, { origin, eye, radius, numSplats }) {
         float h2 = revealHash(${gsplat}.index + 7919);
         vec3 c = ${gsplat}.center;
         float d = length(c - ${o});
-        float band = 0.14 * ${R};
-        // The front starts behind the origin so the assembled lattice holds for a beat.
-        float front = (${p} * 1.4 - 0.2) * ${R} - h1 * 0.1 * ${R};
-        float shown = 1.0 - smoothstep(front - band, front, d);
+        // Smoothly compress distance into [0, 1) so the wave lingers on the hero subject
+        // first, then glides smoothly all the way out to the farthest background before p=1
+        // (eliminating any sudden background pop when the modifier finishes).
+        float u = d / (d + 0.55 * ${R});
+        float band = 0.13;
+        float front = ${p} * 1.38 - 0.16 - h1 * 0.08;
+        float shown = 1.0 - smoothstep(front - band, front, u);
         float gather = smoothstep(0.0, 0.22, ${p});
-        vec3 pos = c + revealDir(h1, h2) * ${R} * 0.12 * (0.35 + h2) * (1.0 - gather);
-        float rim = exp(-pow((d - front) / band, 2.0)) * (1.0 - shown);
+        float scatterR = min(d + 0.35 * ${R}, 1.4 * ${R}) * 0.11;
+        vec3 pos = c + revealDir(h1, h2) * scatterR * (0.35 + h2) * (1.0 - gather);
+        float rim = exp(-pow((u - front) / band, 2.0)) * (1.0 - shown);
         // Sized from where the dot is drawn, so scattered dots keep a constant pixel size.
         float dotScale = ${dotSize} * length(pos - ${e}) * (1.0 + 1.8 * rim);
         float twinkle = 0.65 + 0.35 * sin(${t} * 5.0 + h1 * 60.0);

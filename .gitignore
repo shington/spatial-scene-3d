@@ -22,7 +22,8 @@ node_modules/
 /dist/
 /data/
 /target/
-/docs/
+/docs/*
+!/docs/demo/
 /ml-sharp/
 /cloud/data/
 /viewer/models/
